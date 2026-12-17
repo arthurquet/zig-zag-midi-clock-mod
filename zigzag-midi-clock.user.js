@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         zig~zag MIDI clock
 // @namespace    karomm
-// @version      0.8.0
-// @description  Lit le BPM du morceau sur zig-zag.fm et la key, envoie une clock MIDI et la root note aux instruments externes.
+// @version      1.0.0
+// @description  A Tampermonkey userscript for zig-zag.fm (https://www.zig-zag.fm/) that sends a MIDI clock to external instruments, along with the root note of the track currently playing.
 // @match        https://zig-zag.fm/*
 // @match        https://www.zig-zag.fm/*
 // @grant        none
@@ -24,31 +24,26 @@
 
   const CLOCK = 0xF8, START = 0xFA, CONTINUE = 0xFB, STOP = 0xFC;
   const NOTE_ON = 0x90, NOTE_OFF = 0x80, VELOCITY = 90;
-  const CYCLE = 24 * 4 * 4; // ticks dans 4 mesures en 4/4
-  const LOOKAHEAD = 150; // ms de messages programmés à l'avance
+  const CYCLE = 24 * 4 * 4;
+  const LOOKAHEAD = 150;
   const MIN = 40, MAX = 666;
 
   let midi = null, out = null;
   let bpm = 120, running = false, nextTick = 0, pendingStart = false;
   let auto = true, mult = 1, detected = null;
-  let sendNote = false, keyAuto = true, root = null; // root : 0 = C … 11 = B
-  let beats = []; // heures des temps à animer
-  let paused = false, queued = []; // pause venue du lecteur ; heures des ticks programmés
-  let tick = 0, held = null; // note en cours : { note, ch, at }
-
-  /* ---------- Lecture du BPM ---------- */
+  let sendNote = false, keyAuto = true, root = null;
+  let beats = [];
+  let paused = false, queued = [];
+  let tick = 0, held = null;
 
   const toNum = s => parseFloat(String(s).replace(',', '.'));
   const valid = n => n >= MIN && n <= MAX;
-  // Éléments du lecteur zig-zag, par ordre de priorité.
-  // Les curseurs "BPM start / end" du filtre ne sont volontairement pas lus.
   const SOURCES = [
     ['BPM zig-zag', 'button[aria-label^="Filter to bpm around"]'],
     ['BPM communauté', '[data-testid^="bpm-"][data-testid$="-pill"]:not([data-testid="bpm-delete-pill"]):not([data-testid="bpm-your-pill"])'],
     ['ton BPM', '[data-testid="bpm-your-pill"]'],
   ];
 
-  // L'aria-label d'abord, sinon le texte propre de la pastille (pas le pseudo dans l'infobulle)
   function pillValue(el) {
     const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(' ');
     for (const text of [el.getAttribute('aria-label') || '', own]) {
@@ -69,13 +64,10 @@
     return null;
   }
 
-  /* ---------- Lecture de la key ---------- */
-
   const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const PITCH = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
   const CAMELOT = { A: [8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6, 1], B: [11, 6, 1, 8, 3, 10, 5, 0, 7, 2, 9, 4] };
 
-  // "E", "F sharp minor", "Ab Major", "G♯/A♭ Major", "8A"… -> root (0-11), sinon null
   function parseKey(text) {
     const t = String(text).trim();
     const c = t.match(/^(1[0-2]|[1-9])\s*([ABab])U?$/);
@@ -86,9 +78,7 @@
     return (PITCH[m[1].toUpperCase()] + shift + 12) % 12;
   }
 
-  // Même priorité que le BPM : zig-zag, communauté, moi
   const KEY_SOURCES = [
-    // pastille du morceau, pas les boutons de la liste "Key" du filtre
     el => el.matches('button[class~="group/reaction"][aria-label]')
       && el.getAttribute('aria-label').trim() === el.textContent.trim(),
     el => el.matches('[data-testid^="key-"][data-testid$="-pill"]:not([data-testid="key-delete-pill"]):not([data-testid="key-your-pill"])'),
@@ -107,7 +97,6 @@
     return null;
   }
 
-  // Copie le HTML des éléments BPM et key, pour adapter le script au site
   async function diag() {
     const own = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim();
     const looksLikeKey = t => /^([A-G][#♯b♭]?\s?(m|min|maj|minor|major)?|(1[0-2]|[1-9])[AB])$/.test(t);
@@ -125,8 +114,6 @@
     catch (e) { console.log(report); flash('diag', 'voir console (F12)'); }
   }
 
-  /* ---------- Clock MIDI ---------- */
-
   const effective = () => Math.min(MAX, Math.max(MIN / 2, bpm * mult));
 
   function wantedNote() {
@@ -135,14 +122,12 @@
     return { note: Math.min(127, Math.max(0, note)), ch: cfg.channel - 1 };
   }
 
-  // coupe la note en cours, jamais avant son propre Note On déjà programmé
   function release(t = performance.now()) {
     if (!held) return;
     out?.send([NOTE_OFF | held.ch, held.note, 0], Math.max(performance.now(), held.at + 1, t));
     held = null;
   }
 
-  // Relance toutes les 4 mesures ; un changement (key, octave…) prend effet au temps suivant
   function playNote(t) {
     const want = wantedNote();
     const changed = want?.note !== held?.note || want?.ch !== held?.ch;
@@ -157,7 +142,7 @@
   function pump() {
     if (!running || !out) return;
     const now = performance.now();
-    if (nextTick < now - 50) nextTick = now; // onglet gelé : pas de rafale de rattrapage
+    if (nextTick < now - 50) nextTick = now;
     const horizon = now + LOOKAHEAD + Math.max(0, -cfg.latency);
     queued = queued.filter(q => q > now);
     while (nextTick < horizon) {
@@ -173,7 +158,7 @@
       out.send([CLOCK], Math.max(now, t));
       playNote(t);
       tick++;
-      nextTick += 60000 / (effective() * 24); // 24 ticks par noire
+      nextTick += 60000 / (effective() * 24);
     }
   }
 
@@ -193,12 +178,10 @@
     paused = false;
     running = false;
     release();
-    // envoyé après les ticks déjà programmés
     out?.send([STOP], performance.now() + LOOKAHEAD + Math.max(0, cfg.latency) + 5);
     render();
   }
 
-  // Relance le pattern pile au moment du clic (à faire sur le "1")
   function resync() {
     if (!running) return start();
     release();
@@ -210,20 +193,18 @@
 
   const nudge = ms => { nextTick += ms; };
 
-  // Pause du son : Stop immédiat, pour que les instruments gardent leur position
   function pause() {
     if (!running) return;
     running = false;
     paused = true;
     pendingStart = false;
     const now = performance.now();
-    tick -= queued.filter(q => q > now).length; // ces ticks arrivent après le Stop
+    tick -= queued.filter(q => q > now).length;
     release();
     out?.send([STOP]);
     render();
   }
 
-  // Un Worker garde un timer régulier quand l'onglet est en arrière-plan
   function startTimer() {
     let fallback = null;
     const useInterval = () => { fallback ??= setInterval(pump, 25); };
@@ -235,11 +216,8 @@
     } catch (e) { useInterval(); }
   }
 
-  /* ---------- Interface ---------- */
-
   const panel = document.createElement('div');
   panel.id = 'zz-clock';
-  // Mêmes couleurs, bordures et contrôles que le menu de sea-zag (github.com/rich0664/sea-zag, MIT)
   panel.innerHTML = `
     <style>
       #zz-clock{position:fixed;z-index:2147483646;width:224px;
@@ -269,6 +247,11 @@
       #zz-clock [hidden]{display:none!important}
       #zz-clock hr{height:2px;background:#26323a;border:0;margin:8px 0}
       #zz-clock[hidden]{display:none}
+      #zz-clock.evil,#zz-clock.evil *{color:#ff0000!important;border-color:#ff0000!important}
+      #zz-clock.evil hr,#zz-clock.evil button.on,#zz-clock.evil button:active,#zz-clock.evil button.press{background:#ff0000!important}
+      #zz-clock.evil button.on,#zz-clock.evil button:active,#zz-clock.evil button.press{color:#0a1016!important}
+      #zz-clock.evil input[type=checkbox]:checked{background-image:linear-gradient(#ff0000,#ff0000)}
+      #zz-clock.evil .title,#zz-clock.evil summary{opacity:1}
       #zz-head{width:max-content;margin:5px auto 0;display:flex;justify-content:center;align-items:baseline;gap:18px;font-size:26px}
       #zz-head .off{opacity:.25}
     </style>
@@ -300,9 +283,7 @@
   document.body.appendChild(panel);
 
   const $ = id => panel.querySelector('#zz-' + id);
-  // Messages de dépannage : console seulement, rien dans le volet
   const status = msg => { if (msg) console.log('[midi clock]', msg); };
-  // Retour bref écrit sur un bouton (diag, tap)
   const timers = {};
   function flash(id, text) {
     $(id).textContent = text;
@@ -310,23 +291,18 @@
     timers[id] = setTimeout(() => { $(id).textContent = id; }, 2000);
   }
 
-  /* ---------- Logo d'ouverture, sous l'en-tête comme sea-zag ---------- */
-
   const logo = document.createElement('button');
   logo.id = 'zz-clock-btn';
   logo.type = 'button';
   logo.setAttribute('aria-label', 'midi clock');
   logo.style.cssText = 'position:fixed;z-index:18;width:30px;height:30px;margin:0;padding:0;'
     + 'display:flex;align-items:center;justify-content:center;background:transparent;border:0;cursor:pointer';
-  // prise MIDI (DIN 5 broches) sur une grille 9x9 ; chaque pixel est allumé ou éteint, sans nuance
   const RING = [[4,0],[5,0],[6,0],[7,1],[8,2],[8,3],[8,4],[8,5],[8,6],[7,7],[6,8],[5,8],
     [4,8],[3,8],[2,8],[1,7],[0,6],[0,5],[0,4],[0,3],[0,2],[1,1],[2,0],[3,0]];
   const PINS = [[2,3],[2,5],[4,6],[6,5],[6,3]];
   const pixel = ([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1"/>`;
-  // pixels entiers à l'écran, 18px au plus (la largeur de l'icône sea-zag)
   const size = 9 * Math.floor(2 * devicePixelRatio) / devicePixelRatio;
   logo.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 9 9" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true">${[...RING, ...PINS].map(pixel).join('')}</svg>`
-    // texte qui se déplie à gauche, comme "sea"
     + `<span style="position:absolute;right:34px;top:50%;transform:translateY(-50%);white-space:nowrap;max-width:0;margin-right:0;
       overflow:hidden;opacity:0;pointer-events:none;transition:max-width .55s cubic-bezier(.22,1,.36,1),margin-right .55s cubic-bezier(.22,1,.36,1),opacity .55s cubic-bezier(.22,1,.36,1)">midi clock</span>`;
   const icon = logo.querySelector('svg'), label = logo.querySelector('span');
@@ -336,7 +312,7 @@
   let hovered = false, hoverAt = -1000, restColor = '';
   function paintLogo() {
     const lit = hovered || cfg.open;
-    icon.style.opacity = lit ? '1' : '.4'; // au repos, aussi discret que ses voisins
+    icon.style.opacity = lit ? '1' : '.4';
     logo.style.color = lit ? '#fff' : restColor;
     label.style.color = restColor;
     label.style.maxWidth = hovered ? '200px' : '0px';
@@ -347,9 +323,8 @@
   logo.onmouseleave = logo.onblur = () => { hovered = false; paintLogo(); };
 
   const show = (dot, on) => { dot.style.visibility = on ? 'visible' : 'hidden'; };
-  const GAP = 5; // taille maximale du trou dans l'anneau, en pixels
+  const GAP = 5;
   let level = 0, phase = 0, lastFrame = 0, holes = 0;
-  // at : position du trou (0..1) ; length : pixels éteints ; lit : quelles broches allumer
   function paintDots(at, length, lit) {
     holes = length;
     const start = Math.floor(at * ring.length);
@@ -357,19 +332,17 @@
     pins.forEach((dot, i) => show(dot, lit(i)));
   }
 
-  // En lecture : un tour par mesure, une broche s'éteint à chaque temps.
-  // Au survol : un tour où le trou et les broches s'ouvrent puis se referment petit à petit.
   function spin(now) {
     const dt = Math.min(50, now - lastFrame);
     lastFrame = now;
     if (running) {
       const played = Math.max(0, tick - (nextTick + cfg.latency - now) / (60000 / (effective() * 24)));
       phase = (played / 96) % 1;
-      level = Math.min(1, Math.max(level, holes / GAP) + dt / 250); // le trou s'ouvre en 250ms
+      level = Math.min(1, Math.max(level, holes / GAP) + dt / 250);
       const off = level > 0.5 ? Math.floor(played / 24) % pins.length : -1;
       return paintDots(phase, Math.round(level * GAP), i => i !== off);
     }
-    if (level > 0) { // arrêt : continue de tourner pendant que le trou se referme
+    if (level > 0) {
       level = Math.max(0, level - dt / 250);
       phase = (phase + dt * effective() / 240000) % 1;
       return paintDots(phase, Math.round(level * GAP), () => true);
@@ -382,14 +355,12 @@
   }
   document.body.appendChild(logo);
 
-  // Haut de la case "next" du lecteur (ou bas de la fenêtre), que le volet ne doit pas toucher
   function bottomLimit() {
     let limit = window.innerHeight;
     for (const el of document.querySelectorAll('button, a, [role="button"]')) {
       if (panel.contains(el)) continue;
       const label = el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent;
       if (!/^\W*next\b/i.test(label.trim())) continue;
-      // la case entière : le conteneur fixe qui porte le bouton, s'il est bas
       let box = el;
       for (let p = el; p && p !== document.body; p = p.parentElement) {
         if (/fixed|sticky/.test(getComputedStyle(p).position)) box = p;
@@ -401,7 +372,6 @@
     return limit - 8;
   }
 
-  // Sous l'icône sea-zag si elle est là, sinon à sa place : sous la cloche Notifications
   function place() {
     const sea = document.getElementById('zz-sea-btn');
     const bell = document.querySelector('button[aria-label^="Notifications"]');
@@ -413,7 +383,6 @@
     Object.assign(logo.style, { top: `${top}px`, left: `${left}px` });
     paintLogo();
     logo.setAttribute('aria-expanded', String(cfg.open));
-    // on s'efface quand le menu de sea-zag est ouvert
     const seaMenu = document.getElementById('zz-sea-menu');
     panel.hidden = !cfg.open || Boolean(seaMenu && !seaMenu.hidden);
     Object.assign(panel.style, { top: `${top + 38}px`, right: `${Math.max(8, width - left - 30)}px`,
@@ -430,7 +399,6 @@
     $(id).ontoggle = () => { cfg[key] = $(id).open; save(); };
   }
 
-  // Police du site, lue au même endroit que sea-zag : le bouton Notifications de l'en-tête
   function applyFont() {
     const anchor = document.querySelector('button[aria-label^="Notifications"]');
     const style = getComputedStyle(anchor || document.body);
@@ -443,6 +411,7 @@
   applyFont();
 
   function render() {
+    panel.classList.toggle('evil', +effective().toFixed(1) === 666);
     $('bpm').textContent = +effective().toFixed(1);
     $('bpm').classList.toggle('off', auto && detected === null);
     $('bkey').textContent = root === null ? '—' : NAMES[root];
@@ -533,9 +502,7 @@
     $(id).onchange = e => { e.target.value = cfg[id] = clamp(e.target.value); save(); };
   }
 
-  /* ---------- Suivi du lecteur ---------- */
-
-  const playing = new Set(); // éléments audio/vidéo ou iframes en cours de lecture
+  const playing = new Set();
   let playerSeen = false;
 
   function setPlaying(player, on) {
@@ -554,17 +521,14 @@
     watched.add(media);
     media.addEventListener('playing', () => { if (!media.muted) setPlaying(media, true); });
     media.addEventListener('pause', () => setPlaying(media, false));
-    // fin ou changement de morceau : la prochaine lecture repart du "1"
     for (const type of ['ended', 'emptied']) media.addEventListener(type, () => { setPlaying(media, false); paused = false; });
     if (!media.paused && !media.muted) setPlaying(media, true);
   }
-  // le site peut jouer un élément absent de la page (new Audio())
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) { watch(this); return play.apply(this, args); };
   document.addEventListener('playing', e => watch(e.target), true);
   document.querySelectorAll('audio, video').forEach(watch);
 
-  // Lecteurs intégrés YouTube et SoundCloud
   window.addEventListener('message', e => {
     if (!/^https:\/\/(www\.youtube(-nocookie)?\.com|w\.soundcloud\.com)$/.test(e.origin)) return;
     let data = e.data;
@@ -596,7 +560,6 @@
   };
   if (cfg.lock) initMidi();
 
-  // La ligne bpm / key grossit sur chaque temps envoyé par la clock
   function beat() {
     const now = performance.now();
     let hit = false;
@@ -605,15 +568,24 @@
       $('head').animate?.([{ transform: 'scale(1.22)' }, { transform: 'scale(1)' }],
         { duration: Math.min(220, 45000 / effective()), easing: 'ease-out' });
     }
-    place(); // suit l'en-tête quand il bouge
+    place();
     spin(now);
     requestAnimationFrame(beat);
   }
   window.requestAnimationFrame?.(beat);
 
-  /* ---------- Version et mise à jour ---------- */
+  let shaking = false;
+  setInterval(() => {
+    const evil = cfg.open && panel.classList.contains('evil')
+      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!evil && !shaking) return;
+    shaking = evil;
+    const jitter = () => (Math.random() * 4 - 2).toFixed(1);
+    for (const el of panel.querySelectorAll('button, select, input, .title, summary, .row > span, label.auto, #zz-bpm, #zz-bkey')) {
+      el.style.translate = evil ? `${jitter()}px ${jitter()}px` : '';
+    }
+  }, 50);
 
-  // true si la version a est plus récente que b ("0.10.0" > "0.9.2")
   const isNewer = (a, b) => a.localeCompare(b, undefined, { numeric: true }) > 0;
   let installing = false;
 
@@ -635,7 +607,6 @@
     }
   }
 
-  // Ouvre le fichier brut : Tampermonkey propose l'installation, puis on recharge la page
   $('update').onclick = () => {
     if (installing) return location.reload();
     window.open(SCRIPT_URL, '_blank', 'noopener');
@@ -646,7 +617,6 @@
   setInterval(checkUpdate, 15 * 60 * 1000);
   checkUpdate();
 
-  // le site ne doit pas réagir à ce qu'on tape dans le panneau
   for (const type of ['keydown', 'keyup', 'keypress']) panel.addEventListener(type, e => e.stopPropagation());
   $('lat').value = cfg.latency;
   $('lat').onchange = e => { cfg.latency = Number(e.target.value) || 0; save(); };
