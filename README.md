@@ -13,3 +13,6 @@ A Tampermonkey userscript for [zig-zag.fm](https://www.zig-zag.fm) that sends a 
 - `P`: start / stop the MIDI clock
 - `Alt + ↓`: resync the clock
 - `Alt + ←` / `Alt + →`: nudge the clock by -10 ms / +10 ms
+
+## Preview
+[](midi%20clock%20preview%20video%202.mp4)
