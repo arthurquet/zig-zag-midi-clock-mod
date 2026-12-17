@@ -14,5 +14,4 @@ A Tampermonkey userscript for [zig-zag.fm](https://www.zig-zag.fm) that sends a 
 - `Alt + ↓`: resync the clock
 - `Alt + ←` / `Alt + →`: nudge the clock by -10 ms / +10 ms
 
-## Preview
-![preview video](midi%20clock%20preview%20video%202.mp4)
+![zig~zag MIDI clock preview](preview.gif)
