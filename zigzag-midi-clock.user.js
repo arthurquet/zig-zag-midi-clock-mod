@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         zig~zag MIDI clock
 // @namespace    karomm
-// @version      1.0.0
+// @version      1.1.0
 // @description  A Tampermonkey userscript for zig-zag.fm (https://www.zig-zag.fm/) that sends a MIDI clock to external instruments, along with the root note of the track currently playing.
 // @match        https://zig-zag.fm/*
 // @match        https://www.zig-zag.fm/*
+// @require      https://raw.githubusercontent.com/arthurquet/zig-zag-midi-clock-mod/main/vendor/web-audio-beat-detector.min.js
 // @grant        none
 // @run-at       document-idle
 // @noframes
@@ -35,6 +36,8 @@
   let beats = [];
   let paused = false, queued = [];
   let tick = 0, held = null;
+  let guessing = false, guessed = null, capture = null;
+  const SAMPLE_MS = 12000;
 
   const toNum = s => parseFloat(String(s).replace(',', '.'));
   const valid = n => n >= MIN && n <= MAX;
@@ -233,6 +236,10 @@
       #zz-clock input[type=checkbox]:checked{background-image:linear-gradient(#dbe6ec,#dbe6ec)}
       #zz-clock :disabled{opacity:.35;cursor:default}
       #zz-clock .row{display:flex;align-items:center;gap:6px;margin:0 0 5px}
+      #zz-manual~label.auto{gap:4px}
+      #zz-manual~label span{min-width:5ch}
+      #zz-clock #zz-manual{width:0;padding:3px 4px;appearance:textfield}
+      #zz-manual::-webkit-inner-spin-button{appearance:none}
       #zz-clock .row>button,#zz-clock .row>select,#zz-clock .row>input[type=number]{flex:1;min-width:0}
       #zz-clock .row>span{flex:1}
       #zz-clock label.row,#zz-clock label.auto{cursor:pointer}
@@ -265,7 +272,7 @@
     <hr>
     <div class="title">tempo</div>
     <div class="row"><button id="zz-half">÷2</button><button id="zz-double">×2</button><button id="zz-tap">tap</button></div>
-    <div class="row"><span>bpm</span><input id="zz-manual" type="number" min="40" max="666" step="0.1"><label class="auto"><input id="zz-auto" type="checkbox">auto</label></div>
+    <div class="row"><span>bpm</span><input id="zz-manual" type="number" min="40" max="666" step="0.1"><label class="auto"><input id="zz-auto" type="checkbox">auto</label><label class="auto" title="Guess the BPM from the tab audio when none is listed"><input id="zz-guess" type="checkbox"><span id="zz-guesstext">guess</span></label></div>
     <hr>
     <details id="zz-rootbox"><summary>root note</summary>
     <label class="row"><input id="zz-note" type="checkbox">send note</label>
@@ -413,7 +420,8 @@
   function render() {
     panel.classList.toggle('evil', +effective().toFixed(1) === 666);
     $('bpm').textContent = +effective().toFixed(1);
-    $('bpm').classList.toggle('off', auto && detected === null);
+    $('bpm').classList.toggle('off', auto && detected === null && guessed === null);
+    $('guess').checked = guessing;
     $('bkey').textContent = root === null ? '—' : NAMES[root];
     $('bkey').classList.toggle('off', root === null);
     $('play').textContent = running ? '■ stop' : '▶ start';
@@ -462,8 +470,95 @@
     const n = 60000 * (taps.length - 1) / (now - taps[0]);
     if (!valid(n)) return;
     auto = false; mult = 1; bpm = Math.round(n * 10) / 10;
+    stopGuess();
     flash('tap', 'tap');
     render();
+  }
+
+  const guessLabel = (text, ms) => {
+    $('guesstext').textContent = text;
+    clearTimeout(timers.guess);
+    if (ms) timers.guess = setTimeout(() => { $('guesstext').textContent = 'guess'; }, ms);
+  };
+
+  function stopGuess() {
+    guessing = false;
+    guessed = null;
+    capture?.getTracks().forEach(t => t.stop());
+    capture = null;
+    guessLabel('guess');
+    render();
+  }
+
+  async function startGuess() {
+    if (!window.zzBeatDetector || !navigator.mediaDevices?.getDisplayMedia) {
+      stopGuess();
+      return guessLabel('n/a', 3000);
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+      });
+    } catch (e) {
+      stopGuess();
+      return status(`Guess: ${e.message}`);
+    }
+    if (!stream.getAudioTracks().length) {
+      stream.getTracks().forEach(t => t.stop());
+      stopGuess();
+      return guessLabel('no audio', 4000);
+    }
+    stopGuess();
+    capture = stream;
+    guessing = true;
+    auto = true;
+    stream.getAudioTracks()[0].onended = () => { if (capture === stream) stopGuess(); };
+    render();
+    guessLoop(stream);
+  }
+
+  function record(stream) {
+    return new Promise((resolve, reject) => {
+      const recorder = new MediaRecorder(new MediaStream(stream.getAudioTracks()));
+      const chunks = [];
+      recorder.ondataavailable = e => chunks.push(e.data);
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType }));
+      recorder.onerror = e => reject(e.error);
+      recorder.start();
+      setTimeout(() => { if (recorder.state !== 'inactive') recorder.stop(); }, SAMPLE_MS);
+    });
+  }
+
+  async function guessLoop(stream) {
+    const context = new AudioContext();
+    while (capture === stream) {
+      if (detected !== null) {
+        guessLabel('guess');
+        await new Promise(r => setTimeout(r, 1000));
+        continue;
+      }
+      try {
+        if (guessed === null) guessLabel('…');
+        const blob = await record(stream);
+        const audio = await context.decodeAudioData(await blob.arrayBuffer());
+        const { bpm: found } = await window.zzBeatDetector.guess(audio);
+        if (capture !== stream || detected !== null || !valid(found)) continue;
+        if (guessed === null || Math.abs(found - guessed) >= 1) {
+          if (guessed === null || Math.abs(found - guessed) > 3) mult = 1;
+          guessed = bpm = found;
+          render();
+        }
+        guessLabel('guess');
+      } catch (e) {
+        status(`Guess: ${e.message ?? e}`);
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    }
+    context.close();
   }
 
   $('port').onmousedown = initMidi;
@@ -483,8 +578,10 @@
   $('auto').onclick = () => {
     auto = !auto;
     detected = null;
+    if (!auto) stopGuess();
     render();
   };
+  $('guess').onchange = e => { e.target.checked ? startGuess() : stopGuess(); };
   $('diag').onclick = diag;
   $('manual').onchange = e => {
     const n = toNum(e.target.value);
@@ -649,12 +746,14 @@
     const read = readBpm();
     const n = read?.value ?? null;
     if (n === null) {
+      if (detected !== null) guessed = null;
       detected = null;
       render();
       return;
     }
     if (n !== detected) {
       detected = bpm = n;
+      guessed = null;
       paused = false;
       mult = 1;
       render();
