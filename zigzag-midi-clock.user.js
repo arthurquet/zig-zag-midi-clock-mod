@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zig~zag MIDI clock
 // @namespace    karomm
-// @version      1.1.2
+// @version      1.1.5
 // @description  A Tampermonkey userscript for zig-zag.fm (https://www.zig-zag.fm/) that sends a MIDI clock to external instruments, along with the root note of the track currently playing.
 // @match        https://zig-zag.fm/*
 // @match        https://www.zig-zag.fm/*
@@ -235,10 +235,19 @@
       #zz-clock input[type=checkbox]:checked{background-image:linear-gradient(#dbe6ec,#dbe6ec)}
       #zz-clock :disabled{opacity:.35;cursor:default}
       #zz-clock .row{display:flex;align-items:center;gap:6px;margin:0 0 5px}
-      #zz-manual~label.auto{gap:4px}
-      #zz-manual~label span{min-width:5ch}
-      #zz-clock #zz-manual{width:0;padding:3px 4px;appearance:textfield}
+      #zz-clock .row.bpmrow>*,#zz-clock .row.adv>input[type=number]{flex:0 0 calc((100% - 12px) / 3);min-width:0}
+      #zz-clock .row.adv>span{flex:1}
+      #zz-clock #zz-bpmbox{display:flex;align-items:center;gap:4px;box-sizing:border-box;
+        background:#121a21;border:2px solid #3a4a55;padding:3px 6px}
+      #zz-clock #zz-manual{flex:1;width:0;min-width:0;margin:0;padding:0;border:0;background:transparent;
+        text-align:center;cursor:text;appearance:textfield}
       #zz-manual::-webkit-inner-spin-button{appearance:none}
+      #zz-clock #zz-manual:focus{outline:0}
+      #zz-clock #zz-bpmbox:focus-within{border-color:#dbe6ec}
+      #zz-clock #zz-bpmbox:has(:disabled){opacity:.35}
+      #zz-clock #zz-bpmbox :disabled{opacity:1}
+      #zz-clock .bpmrow label.auto{justify-content:center;white-space:nowrap}
+      #zz-guesstext{display:inline-block;width:5ch;text-align:left}
       #zz-clock .row>button,#zz-clock .row>select,#zz-clock .row>input[type=number]{flex:1;min-width:0}
       #zz-clock .row>span{flex:1}
       #zz-clock label.row,#zz-clock label.auto{cursor:pointer}
@@ -271,18 +280,18 @@
     <hr>
     <div class="title">tempo</div>
     <div class="row"><button id="zz-half">÷2</button><button id="zz-double">×2</button><button id="zz-tap">tap</button></div>
-    <div class="row"><span>bpm</span><input id="zz-manual" type="number" min="40" max="666" step="0.1"><label class="auto"><input id="zz-auto" type="checkbox">auto</label><label class="auto" title="Guess the BPM from the tab audio when none is listed"><input id="zz-guess" type="checkbox"><span id="zz-guesstext">guess</span></label></div>
+    <div class="row bpmrow"><div id="zz-bpmbox"><input id="zz-manual" type="number" min="40" max="666" step="0.1"></div><label class="auto"><input id="zz-auto" type="checkbox">auto</label><label class="auto" title="Guess the BPM from the tab audio when none is listed"><input id="zz-guess" type="checkbox"><span id="zz-guesstext">guess</span></label></div>
     <hr>
     <details id="zz-rootbox"><summary>root note</summary>
     <label class="row"><input id="zz-note" type="checkbox">send note</label>
-    <div class="row"><span>key</span><select id="zz-key"><option value="">—</option>${NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select><label class="auto"><input id="zz-keyauto" type="checkbox">auto</label></div>
+    <div class="row bpmrow"><span>key</span><select id="zz-key"><option value="">—</option>${NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('')}</select><label class="auto"><input id="zz-keyauto" type="checkbox">auto</label></div>
     </details>
     <hr>
     <details id="zz-advbox"><summary>advanced</summary>
-      <div class="row"><span>midi channel</span><input id="zz-channel" type="number" min="1" max="16" step="1"></div>
-      <div class="row"><span>octave</span><input id="zz-octave" type="number" min="0" max="6" step="1"></div>
-      <div class="row"><span>transpose</span><input id="zz-transpose" type="number" min="-12" max="12" step="1"></div>
-      <div class="row"><span>latence ms</span><input id="zz-lat" type="number" step="5"></div>
+      <div class="row adv"><span>midi channel</span><input id="zz-channel" type="number" min="1" max="16" step="1"></div>
+      <div class="row adv"><span>octave</span><input id="zz-octave" type="number" min="0" max="6" step="1"></div>
+      <div class="row adv"><span>transpose</span><input id="zz-transpose" type="number" min="-12" max="12" step="1"></div>
+      <div class="row adv"><span>latence ms</span><input id="zz-lat" type="number" step="5"></div>
       <div class="row"><span id="zz-version"></span><button id="zz-update" hidden>update</button></div>
       <div class="row"><button id="zz-diag" title="Copie les infos pour le dépannage">diag</button></div>
     </details>`;
@@ -475,8 +484,19 @@
   }
 
   const guessLabel = (text, ms) => {
-    $('guesstext').textContent = text;
     clearTimeout(timers.guess);
+    if (text === '…') {
+      if (!timers.dots) {
+        let n = 0;
+        const step = () => { $('guesstext').textContent = '.'.repeat(n++ % 3 + 1); };
+        step();
+        timers.dots = setInterval(step, 350);
+      }
+      return;
+    }
+    clearInterval(timers.dots);
+    timers.dots = null;
+    $('guesstext').textContent = text;
     if (ms) timers.guess = setTimeout(() => { $('guesstext').textContent = 'guess'; }, ms);
   };
 
