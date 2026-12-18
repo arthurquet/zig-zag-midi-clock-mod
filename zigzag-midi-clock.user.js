@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         zig~zag MIDI clock
 // @namespace    karomm
-// @version      1.1.0
+// @version      1.1.1
 // @description  A Tampermonkey userscript for zig-zag.fm (https://www.zig-zag.fm/) that sends a MIDI clock to external instruments, along with the root note of the track currently playing.
 // @match        https://zig-zag.fm/*
 // @match        https://www.zig-zag.fm/*
@@ -481,6 +481,8 @@
     if (ms) timers.guess = setTimeout(() => { $('guesstext').textContent = 'guess'; }, ms);
   };
 
+  const detector = () => (typeof zzBeatDetector === 'object' ? zzBeatDetector : null);
+
   function stopGuess() {
     guessing = false;
     guessed = null;
@@ -491,7 +493,7 @@
   }
 
   async function startGuess() {
-    if (!window.zzBeatDetector || !navigator.mediaDevices?.getDisplayMedia) {
+    if (!detector() || !navigator.mediaDevices?.getDisplayMedia) {
       stopGuess();
       return guessLabel('n/a', 3000);
     }
@@ -545,7 +547,7 @@
         if (guessed === null) guessLabel('…');
         const blob = await record(stream);
         const audio = await context.decodeAudioData(await blob.arrayBuffer());
-        const { bpm: found } = await window.zzBeatDetector.guess(audio);
+        const { bpm: found } = await detector().guess(audio);
         if (capture !== stream || detected !== null || !valid(found)) continue;
         if (guessed === null || Math.abs(found - guessed) >= 1) {
           if (guessed === null || Math.abs(found - guessed) > 3) mult = 1;
