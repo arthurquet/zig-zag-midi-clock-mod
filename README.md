@@ -14,7 +14,7 @@ A Tampermonkey userscript for [zig-zag.fm](https://www.zig-zag.fm) that sends a 
 When a track has no BPM listed, tick `guess` next to `auto`, pick the current tab and keep "Share tab audio" on. The script listens for about 12 seconds and keeps updating the tempo. Chrome and Edge only. A listed BPM always takes priority.
 Detection uses [web-audio-beat-detector](https://github.com/chrisguttandin/web-audio-beat-detector) by Christoph Guttandin (MIT). It searches between 90 and 180 BPM, so use `÷2` for slower tracks.
 
-Use the tap-tempo of zig~zag, it's better and faster ;)
+Use the tap-tempo of zig~zag, it's better and faster ; but good for tracks without a fixed tempo ;)
 
 ## Shortcuts
 
